@@ -12,12 +12,12 @@ from app.models import User, Document, BorrowRecord, Deposit
 def test_system():
     db = SessionLocal()
     
-    print("=" * 60)
-    print("证件借阅系统 - 功能测试")
-    print("=" * 60)
+    print("=" * 70)
+    print("证件借阅系统 - 完整功能测试")
+    print("=" * 70)
     
     try:
-        print("\n[1/7] 测试用户管理...")
+        print("\n[1/8] 测试用户管理...")
         
         test_user_data = {
             'username': 'testuser',
@@ -43,7 +43,7 @@ def test_system():
             print(f"  ✗ 用户认证失败")
             return False
         
-        print("\n[2/7] 测试证件管理...")
+        print("\n[2/8] 测试证件管理...")
         
         test_document_data = {
             'document_number': 'TEST-001',
@@ -69,7 +69,7 @@ def test_system():
             print(f"  ✗ 证件查询失败")
             return False
         
-        print("\n[3/7] 测试借阅申请...")
+        print("\n[3/8] 测试借阅申请...")
         
         borrow_record = BorrowService.create_borrow_request(
             db, user.id, document.id, '测试借阅用途', 15
@@ -79,11 +79,12 @@ def test_system():
             print(f"  ✓ 借阅申请创建成功: ID={borrow_record.id}")
             print(f"    - 状态: {borrow_record.status}")
             print(f"    - 押金金额: {borrow_record.deposit_amount} 元")
+            print(f"    - 原始到期日期: {borrow_record.original_due_date}")
         else:
             print(f"  ✗ 借阅申请创建失败")
             return False
         
-        print("\n[4/7] 测试借阅审批...")
+        print("\n[4/8] 测试借阅审批...")
         
         admin = UserService.get_user_by_username(db, 'admin')
         if not admin:
@@ -93,11 +94,13 @@ def test_system():
         approved = BorrowService.approve_borrow_request(db, borrow_record.id, admin.id)
         if approved and approved.status == 'approved':
             print(f"  ✓ 借阅申请审批通过")
+            print(f"    - 审批人: {admin.name}")
+            print(f"    - 审批时间: {approved.approved_at}")
         else:
             print(f"  ✗ 借阅申请审批失败")
             return False
         
-        print("\n[5/7] 测试押金管理...")
+        print("\n[5/8] 测试押金管理...")
         
         if borrow_record.deposit_id:
             deposit = DepositService.get_deposit_by_id(db, borrow_record.deposit_id)
@@ -107,6 +110,7 @@ def test_system():
                 confirmed = DepositService.confirm_payment(db, deposit.id, '现金支付', '现金')
                 if confirmed and confirmed.status == 'paid':
                     print(f"  ✓ 押金支付确认成功")
+                    print(f"    - 支付时间: {confirmed.paid_at}")
                 else:
                     print(f"  ✗ 押金支付确认失败")
                     return False
@@ -114,11 +118,26 @@ def test_system():
                 print(f"  ✗ 未找到押金记录")
                 return False
         
-        print("\n[6/7] 测试借出确认...")
+        print("\n[6/8] 测试借出条件验证...")
         
-        borrowed = BorrowService.confirm_borrow(db, borrow_record.id)
-        if borrowed and borrowed.status == 'borrowed':
+        valid, issues = BorrowService.validate_borrow_for_confirm(db, borrow_record.id)
+        if valid:
+            print(f"  ✓ 借出条件验证通过")
+        else:
+            print(f"  ✗ 借出条件验证失败: {issues}")
+            return False
+        
+        print("\n[7/8] 测试借出确认...")
+        
+        success, message, borrowed = BorrowService.confirm_borrow(
+            db, borrow_record.id, admin.id, None, '测试借出备注'
+        )
+        
+        if success and borrowed and borrowed.status == 'borrowed':
             print(f"  ✓ 借出确认成功")
+            print(f"    - 借出经办人: {borrowed.borrowed_by}")
+            print(f"    - 借出时间: {borrowed.borrowed_at}")
+            print(f"    - 借出备注: {borrowed.borrow_notes}")
             
             doc = DocumentService.get_document_by_id(db, document.id)
             if doc and doc.status == 'borrowed':
@@ -127,14 +146,19 @@ def test_system():
                 print(f"  ✗ 证件状态更新失败")
                 return False
         else:
-            print(f"  ✗ 借出确认失败")
+            print(f"  ✗ 借出确认失败: {message}")
             return False
         
-        print("\n[7/7] 测试归还确认...")
+        print("\n[8/8] 测试归还确认...")
         
-        returned = BorrowService.return_document(db, borrow_record.id, '测试归还备注')
-        if returned and returned.status == 'returned':
+        success, message, returned = BorrowService.return_document(
+            db, borrow_record.id, admin.id, '测试归还备注'
+        )
+        
+        if success and returned and returned.status == 'returned':
             print(f"  ✓ 归还确认成功")
+            print(f"    - 归还经办人: {returned.returned_by}")
+            print(f"    - 归还时间: {returned.actual_return_date}")
             
             doc = DocumentService.get_document_by_id(db, document.id)
             if doc and doc.status == 'available':
@@ -151,17 +175,18 @@ def test_system():
                     print(f"  ✗ 押金退还失败")
                     return False
         else:
-            print(f"  ✗ 归还确认失败")
+            print(f"  ✗ 归还确认失败: {message}")
             return False
         
-        print("\n" + "=" * 60)
+        print("\n" + "=" * 70)
         print("所有测试通过！系统功能正常。")
-        print("=" * 60)
+        print("=" * 70)
         
         print("\n测试数据汇总:")
         print(f"  - 测试用户: {user.username} ({user.name})")
         print(f"  - 测试证件: {document.document_number}")
         print(f"  - 借阅记录ID: {borrow_record.id}")
+        print(f"  - 押金金额: {borrow_record.deposit_amount} 元")
         
         return True
         
