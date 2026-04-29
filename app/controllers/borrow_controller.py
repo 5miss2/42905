@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Dict
 from sqlalchemy.orm import Session
 from app.models import BorrowRecord, Document, User
 from app.services import BorrowService, DocumentService, UserService, DepositService
@@ -62,6 +62,13 @@ class BorrowController:
         records = BorrowService.get_pending_requests(self.db)
         return True, [self._enrich_borrow_record(r) for r in records]
     
+    def get_approved_records(self) -> Tuple[bool, List[dict]]:
+        if not self.auth.is_librarian():
+            return False, []
+        
+        records = BorrowService.get_approved_records(self.db)
+        return True, [self._enrich_borrow_record(r) for r in records]
+    
     def approve_borrow_request(self, record_id: int) -> Tuple[bool, str]:
         if not self.auth.is_librarian():
             return False, "没有权限审批借阅申请"
@@ -89,32 +96,73 @@ class BorrowController:
             return True, "借阅申请已拒绝"
         return False, "操作失败，请检查申请状态"
     
-    def confirm_borrow(self, record_id: int) -> Tuple[bool, str]:
+    def validate_borrow_for_confirm(self, record_id: int) -> Tuple[bool, List[str]]:
+        if not self.auth.is_librarian():
+            return False, ["没有权限"]
+        
+        return BorrowService.validate_borrow_for_confirm(self.db, record_id)
+    
+    def confirm_borrow(self, record_id: int, borrow_date: datetime = None,
+                       borrow_notes: str = None, force: bool = False) -> Tuple[bool, str]:
         if not self.auth.is_librarian():
             return False, "没有权限确认借出"
         
-        record = BorrowService.get_borrow_record_by_id(self.db, record_id)
-        if not record:
-            return False, "借阅记录不存在"
+        success, message, record = BorrowService.confirm_borrow(
+            self.db, record_id, self.auth.current_user.id,
+            borrow_date, borrow_notes, force
+        )
         
-        if record.deposit_amount > 0 and record.deposit_status != 'paid':
-            return False, f"需要先支付押金 {record.deposit_amount} 元"
-        
-        record = BorrowService.confirm_borrow(self.db, record_id)
-        
-        if record:
-            return True, "借出确认成功"
-        return False, "操作失败，请检查申请状态"
+        return success, message
     
-    def return_document(self, record_id: int, notes: str = None) -> Tuple[bool, str]:
+    def batch_confirm_borrow(self, record_ids: List[int], 
+                              borrow_date: datetime = None) -> Dict[str, any]:
+        if not self.auth.is_librarian():
+            return {
+                'success': [],
+                'failed': [{'id': rid, 'message': '没有权限'} for rid in record_ids],
+                'total': len(record_ids),
+                'success_count': 0,
+                'failed_count': len(record_ids)
+            }
+        
+        return BorrowService.batch_confirm_borrow(
+            self.db, record_ids, self.auth.current_user.id, borrow_date
+        )
+    
+    def extend_borrow(self, record_id: int, extend_days: int, 
+                      reason: str = None) -> Tuple[bool, str]:
+        if not self.auth.is_librarian():
+            return False, "没有权限进行延期操作"
+        
+        if extend_days <= 0:
+            return False, "延期天数必须大于0"
+        
+        max_extend_days = BORROW_CONFIG.get('max_extend_days', 30)
+        if extend_days > max_extend_days:
+            return False, f"单次延期天数不能超过 {max_extend_days} 天"
+        
+        record = BorrowService.get_borrow_record_by_id(self.db, record_id)
+        if record:
+            max_extensions = BORROW_CONFIG.get('max_extensions', 3)
+            if (record.extension_count or 0) >= max_extensions:
+                return False, f"已达到最大延期次数 {max_extensions} 次"
+        
+        success, message, record = BorrowService.extend_borrow(
+            self.db, record_id, extend_days, self.auth.current_user.id, reason
+        )
+        
+        return success, message
+    
+    def return_document(self, record_id: int, notes: str = None,
+                        return_date: datetime = None) -> Tuple[bool, str]:
         if not self.auth.is_librarian():
             return False, "没有权限确认归还"
         
-        record = BorrowService.return_document(self.db, record_id, notes)
+        success, message, record = BorrowService.return_document(
+            self.db, record_id, self.auth.current_user.id, notes, return_date
+        )
         
-        if record:
-            return True, "归还确认成功"
-        return False, "操作失败，请检查借阅状态"
+        return success, message
     
     def get_overdue_records(self) -> Tuple[bool, List[dict]]:
         if not self.auth.is_librarian():
@@ -152,7 +200,28 @@ class BorrowController:
             if approver:
                 result['approver'] = {'id': approver.id, 'name': approver.name}
         
+        if record.borrowed_by:
+            borrowed_by = UserService.get_user_by_id(self.db, record.borrowed_by)
+            if borrowed_by:
+                result['borrowed_by_user'] = {'id': borrowed_by.id, 'name': borrowed_by.name}
+        
+        if record.returned_by:
+            returned_by = UserService.get_user_by_id(self.db, record.returned_by)
+            if returned_by:
+                result['returned_by_user'] = {'id': returned_by.id, 'name': returned_by.name}
+        
+        if record.deposit_id:
+            deposit = DepositService.get_deposit_by_id(self.db, record.deposit_id)
+            if deposit:
+                result['deposit_info'] = deposit.to_dict()
+        
         return result
     
     def get_borrow_status_list(self) -> dict:
         return BORROW_STATUS
+    
+    def get_extend_config(self) -> dict:
+        return {
+            'max_extend_days': BORROW_CONFIG.get('max_extend_days', 30),
+            'max_extensions': BORROW_CONFIG.get('max_extensions', 3)
+        }

@@ -13,7 +13,9 @@ BORROW_CONFIG = {
     'default_borrow_days': 30,
     'max_borrow_days': 90,
     'reminder_days_before_due': 7,
-    'max_borrow_per_user': 5
+    'max_borrow_per_user': 5,
+    'max_extend_days': 30,
+    'max_extensions': 3
 }
 
 USER_ROLES = {

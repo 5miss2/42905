@@ -550,26 +550,35 @@ class DocumentBorrowSystem:
         print_header("借阅审批")
         
         print("\n1. 查看待审批申请")
-        print("2. 查看所有借阅记录")
+        print("2. 查看已批准待借出记录")
         print("3. 确认借出")
-        print("4. 确认归还")
-        print("5. 查看逾期记录")
+        print("4. 批量借出")
+        print("5. 确认归还")
+        print("6. 借阅延期")
+        print("7. 查看逾期记录")
+        print("8. 查看所有借阅记录")
         print("0. 返回")
         
-        choice = get_user_choice("请选择: ", ['0', '1', '2', '3', '4', '5'])
+        choice = get_user_choice("请选择: ", ['0', '1', '2', '3', '4', '5', '6', '7', '8'])
         
         if choice == '0':
             return
         elif choice == '1':
             self.show_pending_requests()
         elif choice == '2':
-            self.show_all_borrow_records()
+            self.show_approved_records()
         elif choice == '3':
             self.handle_confirm_borrow()
         elif choice == '4':
-            self.handle_return_document()
+            self.handle_batch_confirm_borrow()
         elif choice == '5':
+            self.handle_return_document()
+        elif choice == '6':
+            self.handle_extend_borrow()
+        elif choice == '7':
             self.show_overdue_records()
+        elif choice == '8':
+            self.show_all_borrow_records()
     
     def show_pending_requests(self):
         print_header("待审批借阅申请")
@@ -685,8 +694,240 @@ class DocumentBorrowSystem:
         else:
             pause()
     
+    def show_approved_records(self):
+        print_header("已批准待借出记录")
+        
+        success, records = self.borrow_ctrl.get_approved_records()
+        
+        if not success or not records:
+            print_info("暂无已批准待借出的记录")
+            pause()
+            return
+        
+        headers = ["ID", "申请人", "证件编号", "证件类型", "批准日期", "押金"]
+        rows = []
+        for r in records:
+            user = r.get('user', {})
+            doc = r.get('document', {})
+            deposit_info = f"{r['deposit_amount']}元/{r['deposit_status']}" if r['deposit_amount'] > 0 else "无"
+            rows.append([
+                r['id'],
+                user.get('name', '未知'),
+                doc.get('document_number', '未知'),
+                doc.get('document_type', '未知'),
+                format_date(r.get('approved_at'))[:10] if r.get('approved_at') else '未知',
+                deposit_info
+            ])
+        
+        print_table(headers, rows, "已批准待借出记录列表")
+        
+        record_id = get_integer("请输入要处理的记录ID (0返回)", min_value=0)
+        if record_id > 0:
+            self._process_approved_record(record_id)
+        else:
+            pause()
+    
+    def _process_approved_record(self, record_id):
+        success, record = self.borrow_ctrl.get_borrow_record_detail(record_id)
+        
+        if not success:
+            print_error(record.get('error', '记录不存在'))
+            pause()
+            return
+        
+        if record['status'] != 'approved':
+            print_error(f"当前状态为 {record['status']}，无法处理")
+            pause()
+            return
+        
+        print_header("借阅记录详情 - 待借出")
+        
+        user = record.get('user', {})
+        doc = record.get('document', {})
+        
+        print(f"\n【申请人信息】")
+        print(f"  姓名: {user.get('name', '未知')}")
+        print(f"  用户名: {user.get('username', '未知')}")
+        
+        print(f"\n【证件信息】")
+        print(f"  证件编号: {doc.get('document_number', '未知')}")
+        print(f"  证件类型: {doc.get('document_type', '未知')}")
+        print(f"  持有人: {doc.get('owner_name', '未知')}")
+        
+        print(f"\n【借阅信息】")
+        print(f"  借阅用途: {record.get('borrow_purpose', '未知')}")
+        print(f"  批准日期: {format_date(record.get('approved_at'))}")
+        print(f"  预计到期: {format_date(record.get('due_date'))}")
+        
+        if record['deposit_amount'] > 0:
+            print(f"\n【押金信息】")
+            print(f"  金额: {record['deposit_amount']} 元")
+            print(f"  状态: {record['deposit_status']}")
+        
+        print(f"\n【操作选项】")
+        print("1. 确认借出")
+        print("2. 验证借出条件")
+        print("0. 返回")
+        
+        choice = get_user_choice("请选择: ", ['0', '1', '2'])
+        
+        if choice == '0':
+            return
+        elif choice == '2':
+            self._validate_borrow(record_id)
+            pause()
+            return
+        elif choice == '1':
+            self._do_confirm_borrow(record_id, record)
+    
+    def _validate_borrow(self, record_id):
+        print_header("验证借出条件")
+        
+        success, issues = self.borrow_ctrl.validate_borrow_for_confirm(record_id)
+        
+        if success:
+            print_success("所有条件验证通过，可以借出！")
+        else:
+            print_warning("发现以下问题：")
+            for i, issue in enumerate(issues, 1):
+                print(f"  {i}. {issue}")
+        
+        return success
+    
+    def _do_confirm_borrow(self, record_id, record):
+        print_header("确认借出")
+        
+        user = record.get('user', {})
+        doc = record.get('document', {})
+        
+        force_borrow = False
+        borrow_notes = None
+        
+        if record['deposit_amount'] > 0 and record['deposit_status'] != 'paid':
+            print_warning(f"押金尚未支付（金额: {record['deposit_amount']} 元）")
+            if confirm_action("是否强制借出（线下已收取押金）？"):
+                force_borrow = True
+                borrow_notes = get_input("请输入押金收取备注 (可选)", required=False)
+        
+        print(f"\n【借出设置】")
+        print(f"  申请人: {user.get('name', '未知')}")
+        print(f"  证件: {doc.get('document_number', '未知')}")
+        
+        print("\n是否需要设置借出日期？(默认使用当前时间)")
+        use_custom_date = confirm_action("设置自定义借出日期？")
+        
+        borrow_date = None
+        if use_custom_date:
+            date_str = get_input("请输入借出日期 (格式: YYYY-MM-DD)")
+            try:
+                from datetime import datetime
+                borrow_date = datetime.strptime(date_str, '%Y-%m-%d')
+            except ValueError:
+                print_error("日期格式错误，将使用当前时间")
+                borrow_date = None
+        
+        if not borrow_notes:
+            borrow_notes = get_input("借出备注 (可选)", required=False)
+        
+        print(f"\n【确认信息】")
+        print(f"  借出日期: {borrow_date.strftime('%Y-%m-%d') if borrow_date else '当前时间'}")
+        print(f"  借出备注: {borrow_notes or '无'}")
+        print(f"  强制借出: {'是' if force_borrow else '否'}")
+        
+        if confirm_action("确定要确认借出吗？"):
+            success, message = self.borrow_ctrl.confirm_borrow(
+                record_id, borrow_date, borrow_notes, force_borrow
+            )
+            if success:
+                print_success(message)
+            else:
+                print_error(message)
+        
+        pause()
+    
     def handle_confirm_borrow(self):
         print_header("确认借出")
+        
+        print("\n1. 从已批准列表选择")
+        print("2. 直接输入记录ID")
+        print("0. 返回")
+        
+        choice = get_user_choice("请选择: ", ['0', '1', '2'])
+        
+        if choice == '0':
+            return
+        elif choice == '1':
+            self.show_approved_records()
+            return
+        elif choice == '2':
+            record_id = get_integer("请输入借阅记录ID", min_value=1)
+            self._process_approved_record(record_id)
+            return
+    
+    def handle_batch_confirm_borrow(self):
+        print_header("批量借出")
+        
+        success, records = self.borrow_ctrl.get_approved_records()
+        
+        if not success or not records:
+            print_info("暂无已批准待借出的记录")
+            pause()
+            return
+        
+        print(f"\n找到 {len(records)} 条已批准待借出的记录：")
+        headers = ["ID", "申请人", "证件编号", "押金状态"]
+        rows = []
+        for r in records:
+            user = r.get('user', {})
+            doc = r.get('document', {})
+            rows.append([
+                r['id'],
+                user.get('name', '未知'),
+                doc.get('document_number', '未知'),
+                r['deposit_status']
+            ])
+        
+        print_table(headers, rows, "可借出记录列表")
+        
+        print(f"\n请输入要批量借出的记录ID，多个ID用逗号分隔 (例如: 1,3,5)")
+        id_input = get_input("记录ID列表")
+        
+        try:
+            record_ids = [int(id.strip()) for id in id_input.split(',') if id.strip()]
+        except ValueError:
+            print_error("输入格式错误，请输入有效的数字ID")
+            pause()
+            return
+        
+        if not record_ids:
+            print_error("没有输入有效的ID")
+            pause()
+            return
+        
+        print(f"\n将批量借出以下记录: {', '.join(map(str, record_ids))}")
+        
+        if confirm_action("确定要批量借出这些记录吗？"):
+            result = self.borrow_ctrl.batch_confirm_borrow(record_ids)
+            
+            print(f"\n【批量借出结果】")
+            print(f"  总计: {result['total']} 条")
+            print(f"  成功: {result['success_count']} 条")
+            print(f"  失败: {result['failed_count']} 条")
+            
+            if result['success']:
+                print(f"\n成功的记录:")
+                for item in result['success']:
+                    print(f"  - ID {item['id']}: {item['message']}")
+            
+            if result['failed']:
+                print(f"\n失败的记录:")
+                for item in result['failed']:
+                    print(f"  - ID {item['id']}: {item['message']}")
+        
+        pause()
+    
+    def handle_extend_borrow(self):
+        print_header("借阅延期")
         
         record_id = get_integer("请输入借阅记录ID", min_value=1)
         
@@ -697,30 +938,43 @@ class DocumentBorrowSystem:
             pause()
             return
         
-        if record['status'] != 'approved':
-            print_error(f"当前状态为 {record['status']}，无法确认借出")
+        if record['status'] not in ['borrowed', 'overdue']:
+            print_error(f"当前状态为 {record['status']}，无法延期")
             pause()
             return
+        
+        extend_config = self.borrow_ctrl.get_extend_config()
+        max_extend_days = extend_config['max_extend_days']
+        max_extensions = extend_config['max_extensions']
         
         user = record.get('user', {})
         doc = record.get('document', {})
         
-        print(f"\n申请人: {user.get('name', '未知')}")
-        print(f"证件编号: {doc.get('document_number', '未知')}")
-        print(f"证件类型: {doc.get('document_type', '未知')}")
+        print(f"\n【当前借阅信息】")
+        print(f"  申请人: {user.get('name', '未知')}")
+        print(f"  证件: {doc.get('document_number', '未知')}")
+        print(f"  当前状态: {record['status']}")
+        print(f"  当前到期: {format_date(record.get('due_date'))}")
+        print(f"  已延期次数: {record.get('extension_count', 0)} / {max_extensions}")
         
-        if record['deposit_amount'] > 0:
-            print(f"押金金额: {record['deposit_amount']} 元")
-            print(f"押金状态: {record['deposit_status']}")
-            
-            if record['deposit_status'] != 'paid':
-                print_warning("押金尚未支付，是否已线下收取？")
-                if not confirm_action("确认已收取押金？"):
-                    pause()
-                    return
+        if record.get('extension_count', 0) >= max_extensions:
+            print_error(f"已达到最大延期次数 {max_extensions} 次，无法继续延期")
+            pause()
+            return
         
-        if confirm_action("确定要确认借出吗？"):
-            success, message = self.borrow_ctrl.confirm_borrow(record_id)
+        if record['status'] == 'overdue':
+            print_warning("此证件已逾期，延期后将从当前时间重新计算到期日期")
+        
+        extend_days = get_integer(f"请输入延期天数 (最大 {max_extend_days} 天)", min_value=1, max_value=max_extend_days)
+        
+        reason = get_input("延期原因 (可选)", required=False)
+        
+        print(f"\n【延期信息】")
+        print(f"  延期天数: {extend_days} 天")
+        print(f"  延期原因: {reason or '无'}")
+        
+        if confirm_action("确定要执行延期吗？"):
+            success, message = self.borrow_ctrl.extend_borrow(record_id, extend_days, reason)
             if success:
                 print_success(message)
             else:
